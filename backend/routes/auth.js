@@ -2,7 +2,7 @@ import { Router } from 'express';
 import bcrypt from 'bcrypt';
 import { query } from '../config/db.js';
 import { generateToken, authMiddleware } from '../middleware/auth.js';
-import { generateOTP, sendOTPEmailAsync } from '../services/email.js';
+import { generateOTP, sendOTPEmail } from '../services/email.js';
 import { v4 as uuidv4 } from 'uuid';
 
 const router = Router();
@@ -57,10 +57,10 @@ router.post('/register', async (req, res) => {
       [otpId, userId, otp, expiresAt.toISOString()]
     );
     console.log(`[AUTH] Generated verification OTP for ${cleanEmail}: ${otp}`);
-    sendOTPEmailAsync(cleanEmail, otp, cleanUsername);
+    const emailSent = await sendOTPEmail(cleanEmail, otp, cleanUsername);
 
     const token = generateToken(user);
-    res.status(201).json({ user, token, needsVerification: true });
+    res.status(201).json({ user, token, needsVerification: true, emailSent });
   } catch (e) {
     console.error('Register error:', e);
     if (e.code === '23505') {
@@ -107,8 +107,8 @@ router.post('/login', async (req, res) => {
       const otpId = uuidv4();
       await query(`INSERT INTO otp_codes (id, user_id, code, purpose, expires_at) VALUES (?, ?, ?, 'email_verify', ?)`, [otpId, user.id, otp, expiresAt.toISOString()]);
       console.log(`[AUTH] Generated verification OTP for unverified user ${user.email}: ${otp}`);
-      sendOTPEmailAsync(user.email, otp, user.username);
-      return res.json({ user: safeUser, token, needsVerification: true });
+      const emailSent = await sendOTPEmail(user.email, otp, user.username);
+      return res.json({ user: safeUser, token, needsVerification: true, emailSent });
     }
 
     res.json({ user: safeUser, token, needsVerification: false });
@@ -182,7 +182,13 @@ router.post('/resend-otp', authMiddleware, async (req, res) => {
     const otpId = uuidv4();
     await query(`INSERT INTO otp_codes (id, user_id, code, purpose, expires_at) VALUES (?, ?, ?, 'email_verify', ?)`, [otpId, userId, otp, expiresAt.toISOString()]);
     console.log(`[AUTH] Resent verification OTP for ${req.user.email}: ${otp}`);
-    sendOTPEmailAsync(req.user.email, otp, req.user.username);
+    const emailSent = await sendOTPEmail(req.user.email, otp, req.user.username);
+    if (!emailSent) {
+      return res.status(502).json({
+        error: 'Could not deliver verification email right now. Please try again or use test code 000000.',
+        sent: false,
+      });
+    }
 
     res.json({ sent: true });
   } catch (e) {

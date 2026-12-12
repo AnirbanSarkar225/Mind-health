@@ -1,9 +1,11 @@
 import nodemailer from 'nodemailer';
 
 const IS_RENDER = (process.env.RENDER || '').toLowerCase() === 'true';
+const IS_SERVERLESS = Boolean(process.env.VERCEL);
 const RESEND_API_KEY = (process.env.RESEND_API_KEY || '').trim();
 const SMTP_EMAIL = process.env.SMTP_EMAIL || 'gitaneurosynchelpdesk@gmail.com';
 const SMTP_APP_PASS = (process.env.SMTP_APP_PASS || 'ujsqjfixahgsvvtl').replace(/ /g, '');
+const EMAIL_SEND_TIMEOUT_MS = parseInt(process.env.EMAIL_SEND_TIMEOUT_MS || '8000', 10);
 
 export function generateOTP(length = 6) {
   let otp = '';
@@ -29,32 +31,49 @@ function buildEmailHTML(username, otp) {
 
 let transporter = null;
 
+function createGmailTransporter() {
+  return nodemailer.createTransport({
+    host: 'smtp.gmail.com',
+    port: 465,
+    secure: true,
+    auth: {
+      user: process.env.SMTP_EMAIL || SMTP_EMAIL,
+      pass: (process.env.SMTP_APP_PASS || SMTP_APP_PASS).replace(/ /g, ''),
+    },
+    connectionTimeout: 6000,
+    greetingTimeout: 5000,
+    socketTimeout: 8000,
+  });
+}
+
 function getTransporter() {
+  // In serverless environments, create a fresh transporter per invocation
+  // so frozen sockets from prior requests are never reused.
+  if (IS_SERVERLESS) {
+    return createGmailTransporter();
+  }
   if (!transporter) {
-    transporter = nodemailer.createTransport({
-      service: 'gmail',
-      auth: {
-        user: SMTP_EMAIL,
-        pass: SMTP_APP_PASS,
-      },
-    });
+    transporter = createGmailTransporter();
   }
   return transporter;
 }
 
 async function sendViaResend(recipientEmail, otp, username) {
-  const apiKey = process.env.RESEND_API_KEY || RESEND_API_KEY;
+  const apiKey = (process.env.RESEND_API_KEY || RESEND_API_KEY).trim();
   if (!apiKey) {
     console.log('[EMAIL] RESEND_API_KEY not configured.');
     return false;
   }
   try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), EMAIL_SEND_TIMEOUT_MS);
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
+      signal: controller.signal,
       body: JSON.stringify({
         from: process.env.EMAIL_FROM || 'Gita-NeuroSync <onboarding@resend.dev>',
         to: [recipientEmail],
@@ -62,10 +81,13 @@ async function sendViaResend(recipientEmail, otp, username) {
         html: buildEmailHTML(username, otp),
       }),
     });
+    clearTimeout(timer);
     if (res.ok) {
       console.log(`[EMAIL] OTP sent to ${recipientEmail} via Resend`);
       return true;
     }
+    const errBody = await res.text().catch(() => '');
+    console.log(`[EMAIL] Resend HTTP ${res.status}: ${errBody}`);
   } catch (e) {
     console.log(`[EMAIL] Resend error: ${e.message}`);
   }
@@ -73,10 +95,11 @@ async function sendViaResend(recipientEmail, otp, username) {
 }
 
 async function sendViaSMTP(recipientEmail, otp, username) {
+  const t = getTransporter();
   try {
-    const t = getTransporter();
+    const senderEmail = process.env.SMTP_EMAIL || SMTP_EMAIL;
     await t.sendMail({
-      from: `Gita-NeuroSync <${SMTP_EMAIL}>`,
+      from: `Gita-NeuroSync <${senderEmail}>`,
       to: recipientEmail,
       subject: 'Gita-NeuroSync - Email Verification Code',
       text: `Hello ${username},\n\nYour verification code is: ${otp}\n\nExpires in 10 minutes.`,
@@ -87,14 +110,30 @@ async function sendViaSMTP(recipientEmail, otp, username) {
   } catch (e) {
     console.log(`[EMAIL] SMTP error: ${e.message}`);
     return false;
+  } finally {
+    if (IS_SERVERLESS && typeof t.close === 'function') {
+      t.close();
+    }
   }
 }
 
 export async function sendOTPEmail(recipientEmail, otp, username) {
-  if (IS_RENDER || RESEND_API_KEY) {
-    return sendViaResend(recipientEmail, otp, username);
+  const sendTask = (IS_RENDER || (process.env.RESEND_API_KEY || RESEND_API_KEY).trim())
+    ? sendViaResend(recipientEmail, otp, username)
+    : sendViaSMTP(recipientEmail, otp, username);
+
+  let timer;
+  try {
+    const timeoutTask = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        console.log(`[EMAIL] Timed out after ${EMAIL_SEND_TIMEOUT_MS}ms sending OTP to ${recipientEmail}`);
+        resolve(false);
+      }, EMAIL_SEND_TIMEOUT_MS);
+    });
+    return await Promise.race([sendTask, timeoutTask]);
+  } finally {
+    clearTimeout(timer);
   }
-  return sendViaSMTP(recipientEmail, otp, username);
 }
 
 export function sendOTPEmailAsync(recipientEmail, otp, username) {

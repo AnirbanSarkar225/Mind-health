@@ -127,29 +127,31 @@ export async function createTables() {
     // Column already exists — safe to ignore
   }
 
-  // Apply RLS and security policies to eliminate Supabase Security Advisor warnings
-  const policyStatements = SECURITY_POLICIES_SQL.split(';').map(s => s.trim()).filter(s => s.length > 0);
-  for (const stmt of policyStatements) {
-    try {
-      await query(stmt);
-    } catch (err) {
-      console.warn(`[SECURITY POLICY NOTICE] ${err.message}`);
+  // Apply Supabase-specific RLS policies only when connecting to a Supabase host
+  const databaseUrl = process.env.DATABASE_URL || process.env.POSTGRES_URL || '';
+  if (/supabase/i.test(databaseUrl) || process.env.ENABLE_SUPABASE_RLS === 'true') {
+    const policyStatements = SECURITY_POLICIES_SQL.split(';').map(s => s.trim()).filter(s => s.length > 0);
+    for (const stmt of policyStatements) {
+      try {
+        await query(stmt);
+      } catch (err) {
+        console.warn(`[SECURITY POLICY NOTICE] ${err.message}`);
+      }
     }
-  }
 
-  // Fix SECURITY DEFINER function warnings on public.rls_auto_enable()
-  try {
-    await query(`
-      DO $$
-      BEGIN
-        IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'rls_auto_enable') THEN
-          REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM PUBLIC, anon, authenticated;
-          ALTER FUNCTION public.rls_auto_enable() SECURITY INVOKER;
-        END IF;
-      END $$;
-    `);
-  } catch (err) {
-    console.warn(`[FUNCTION SECURITY NOTICE] ${err.message}`);
+    try {
+      await query(`
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'rls_auto_enable') THEN
+            REVOKE EXECUTE ON FUNCTION public.rls_auto_enable() FROM PUBLIC, anon, authenticated;
+            ALTER FUNCTION public.rls_auto_enable() SECURITY INVOKER;
+          END IF;
+        END $$;
+      `);
+    } catch (err) {
+      console.warn(`[FUNCTION SECURITY NOTICE] ${err.message}`);
+    }
   }
 }
 
