@@ -2,12 +2,63 @@ import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api/client';
 import useESP32Data from '../hooks/useESP32Data';
-import { FiActivity, FiClock, FiCheckCircle, FiArrowLeft, FiWifi, FiWifiOff, FiCpu, FiZap, FiHeart, FiDroplet } from 'react-icons/fi';
-import { FaWaveSquare, FaBrain, FaHeartPulse } from 'react-icons/fa6';
-import { LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
+import {
+  FiActivity,
+  FiClock,
+  FiCheckCircle,
+  FiArrowLeft,
+  FiWifi,
+  FiWifiOff,
+  FiCpu,
+  FiDroplet,
+  FiSliders,
+  FiChevronDown,
+  FiChevronUp,
+  FiRefreshCw,
+  FiArrowRight,
+  FiZap,
+  FiRotateCcw,
+} from 'react-icons/fi';
+import { FaBrain, FaHeartPulse } from 'react-icons/fa6';
+import {
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ResponsiveContainer,
+} from 'recharts';
+import './HardwareAnalysis.css';
 
 const BAR_COLORS = ['var(--red-soft)', 'var(--blue-soft)', 'var(--amber-soft)', 'var(--green-soft)'];
 const BAR_LABELS = ['Anxiety', 'Depression', 'Stress', 'Equilibrium'];
+
+const PRESETS = [
+  {
+    id: 'calm',
+    label: 'Calm Focus',
+    values: { attention: 72, alpha: 48, beta: 18, theta: 24, bpm: 66, spo2: 98, hrv_sdnn: 64 },
+  },
+  {
+    id: 'stressed',
+    label: 'High Stress',
+    values: { attention: 45, alpha: 14, beta: 58, theta: 12, bpm: 104, spo2: 97, hrv_sdnn: 24 },
+  },
+  {
+    id: 'meditative',
+    label: 'Deep Alpha',
+    values: { attention: 84, alpha: 62, beta: 12, theta: 38, bpm: 60, spo2: 99, hrv_sdnn: 78 },
+  },
+];
+
+const CHART_SERIES = [
+  { key: 'alpha', label: 'Alpha (8-13Hz)', color: '#10B981' },
+  { key: 'beta', label: 'Beta (13-30Hz)', color: '#F59E0B' },
+  { key: 'theta', label: 'Theta (4-8Hz)', color: '#3B82F6' },
+  { key: 'attention', label: 'Attention', color: '#8B5CF6', dashed: true },
+  { key: 'bpm', label: 'Heart Rate', color: '#EF4444' },
+];
 
 export default function HardwareAnalysis() {
   const navigate = useNavigate();
@@ -34,6 +85,9 @@ export default function HardwareAnalysis() {
   const [useML, setUseML] = useState(true);
   const [lang, setLang] = useState('en');
   const [savedMessage, setSavedMessage] = useState('');
+  const [manualCalibrationOpen, setManualCalibrationOpen] = useState(null);
+  const showCalibration = manualCalibrationOpen ?? !isLive;
+  const [hiddenSeries, setHiddenSeries] = useState({});
 
   // ── LLM State ────────────────────────────────────────────────────────────
   const [llmAvailable, setLlmAvailable] = useState(false);
@@ -79,7 +133,7 @@ export default function HardwareAnalysis() {
   }, [liveClassification, isLive]);
 
   const updateSignal = (key, val) => {
-    setSignals(prev => {
+    setSignals((prev) => {
       const next = { ...prev, [key]: val };
       if (key === 'alpha' || key === 'beta') {
         const a = key === 'alpha' ? val : next.alpha;
@@ -88,6 +142,38 @@ export default function HardwareAnalysis() {
       }
       return next;
     });
+  };
+
+  const applyPreset = (values) => {
+    if (isLive) return;
+    setSignals((prev) => ({
+      ...prev,
+      ...values,
+      baRatio: +(values.beta / (values.alpha || 0.001)).toFixed(2),
+    }));
+  };
+
+  const resetSignals = () => {
+    if (isLive) return;
+    setSignals((prev) => ({
+      ...prev,
+      attention: 0,
+      meditation: 0,
+      alpha: 0,
+      beta: 0,
+      theta: 0,
+      baRatio: 0,
+      bpm: 0,
+      spo2: 0,
+      hrv_sdnn: 0,
+    }));
+    setClassification(null);
+    setNeuralInsight(null);
+    setLlmCalibration(null);
+  };
+
+  const toggleSeries = (key) => {
+    setHiddenSeries((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
   const runClassification = async () => {
@@ -103,7 +189,6 @@ export default function HardwareAnalysis() {
       });
       setClassification(result);
 
-      // LLM Calibration (if enabled and available)
       if (useLLMCalibration && llmAvailable) {
         api.llmCalibrate({
           signals,
@@ -128,14 +213,13 @@ export default function HardwareAnalysis() {
         method: isLive ? 'BioAmp + MAX30102 Live Telemetry' : (result.method || 'BioAmp Hardware Stream'),
         confidence: Math.min(0.80, result.confidence || 0.80),
       });
-      setSavedMessage(isLive ? 'Live ESP32 EEG & SpO2 recording saved' : 'Hardware sensor recording saved to session history');
+      setSavedMessage(isLive ? 'Live telemetry saved' : 'Session saved to history');
       setTimeout(() => setSavedMessage(''), 4000);
     } catch (e) {
       console.error(e);
     }
   };
 
-  // Fetch LLM neural & cardiovascular insight
   const fetchNeuralInsight = async () => {
     if (!llmAvailable) return;
     setInsightLoading(true);
@@ -156,9 +240,13 @@ export default function HardwareAnalysis() {
   };
 
   const verse = classification?.verse;
-  const statusColor = isLive ? '#10B981' : connectionStatus === 'reconnecting' ? '#F59E0B' : '#94A3B8';
-  const statusIcon = isLive ? <FiWifi size={14} /> : <FiWifiOff size={14} />;
-  const statusText = isLive ? 'ESP32 Live' : connectionStatus === 'reconnecting' ? 'Reconnecting...' : 'ESP32 Standby';
+  const statusPillClass = isLive
+    ? 'hw-pill hw-pill-live'
+    : connectionStatus === 'reconnecting'
+      ? 'hw-pill hw-pill-reconnecting'
+      : 'hw-pill hw-pill-standby';
+  const statusDotColor = isLive ? '#10B981' : connectionStatus === 'reconnecting' ? '#F59E0B' : '#94A3B8';
+  const statusText = isLive ? 'ESP32 Live' : connectionStatus === 'reconnecting' ? 'Reconnecting' : 'ESP32 Standby';
 
   // Prepare chart data
   const chartData = history.slice(-60).map((r, i) => ({
@@ -173,603 +261,848 @@ export default function HardwareAnalysis() {
 
   // Cardiovascular qualitative status based on live ESP32 hardware state
   const getBpmStatus = (bpm, finger, measuring) => {
-    if (!finger || finger === 0) return { text: 'Place finger on MAX30102', color: 'var(--text-muted)' };
-    if (measuring === 1) return { text: 'Measuring... Keep finger still', color: '#F59E0B' };
-    if (!bpm || bpm <= 0) return { text: 'Acquiring pulse waveform...', color: '#3B82F6' };
-    if (bpm < 60) return { text: 'Resting Bradycardia (<60 BPM)', color: '#3B82F6' };
-    if (bpm <= 100) return { text: 'Normal Resting Pulse (60–100 BPM)', color: '#10B981' };
-    return { text: 'Elevated Pulse / Tachycardia (>100 BPM)', color: '#EF4444' };
+    if (isLive && (!finger || finger === 0)) return { text: 'Place finger on MAX30102', color: 'var(--text-muted)' };
+    if (isLive && measuring === 1) return { text: 'Measuring pulse waveform...', color: '#D97706' };
+    if (!bpm || bpm <= 0) return { text: isLive ? 'Acquiring pulse...' : 'Awaiting input', color: 'var(--text-muted)' };
+    if (bpm < 60) return { text: 'Resting Bradycardia (<60)', color: '#3B82F6' };
+    if (bpm <= 100) return { text: 'Normal Resting (60–100)', color: '#10B981' };
+    return { text: 'Elevated Pulse (>100)', color: '#EF4444' };
   };
 
   const getSpo2Status = (spo2, finger, measuring) => {
-    if (!finger || finger === 0) return { text: 'Waiting for finger contact', color: 'var(--text-muted)' };
-    if (measuring === 1) return { text: 'Analyzing optical absorption...', color: '#F59E0B' };
-    if (!spo2 || spo2 <= 0) return { text: 'Calculating SpO2 saturation...', color: '#3B82F6' };
+    if (isLive && (!finger || finger === 0)) return { text: 'Waiting for finger contact', color: 'var(--text-muted)' };
+    if (isLive && measuring === 1) return { text: 'Reading optical absorption...', color: '#D97706' };
+    if (!spo2 || spo2 <= 0) return { text: isLive ? 'Calculating saturation...' : 'Awaiting input', color: 'var(--text-muted)' };
     if (spo2 >= 95) return { text: 'Optimal Oxygenation (95–100%)', color: '#10B981' };
-    if (spo2 >= 90) return { text: 'Mild Hypoxia (90–94%)', color: '#F59E0B' };
-    return { text: 'Hypoxia Alert (<90%)', color: '#EF4444' };
+    if (spo2 >= 90) return { text: 'Mild Hypoxia (90–94%)', color: '#D97706' };
+    return { text: 'Low Saturation (<90%)', color: '#EF4444' };
   };
 
   const getHrvStatus = (hrv, finger, measuring) => {
-    if (!finger || finger === 0) return { text: 'Awaiting sensor contact', color: 'var(--text-muted)' };
-    if (measuring === 1) return { text: 'Sampling beat intervals...', color: '#F59E0B' };
-    if (!hrv || hrv <= 0) return { text: 'Accumulating pulse intervals...', color: '#3B82F6' };
-    if (hrv >= 50) return { text: 'Healthy HRV (High Vagal Tone)', color: '#10B981' };
-    if (hrv >= 30) return { text: 'Moderate Autonomic Tone', color: '#F59E0B' };
-    return { text: 'Low HRV / Sympathetic Dominance', color: '#EF4444' };
+    if (isLive && (!finger || finger === 0)) return { text: 'Awaiting sensor contact', color: 'var(--text-muted)' };
+    if (isLive && measuring === 1) return { text: 'Sampling beat intervals...', color: '#D97706' };
+    if (!hrv || hrv <= 0) return { text: isLive ? 'Accumulating intervals...' : 'Awaiting input', color: 'var(--text-muted)' };
+    if (hrv >= 50) return { text: 'Healthy Vagal Tone', color: '#10B981' };
+    if (hrv >= 30) return { text: 'Moderate Autonomic Tone', color: '#D97706' };
+    return { text: 'Sympathetic Dominance', color: '#EF4444' };
   };
 
   const bpmInfo = getBpmStatus(signals.bpm, signals.finger, signals.measuring);
   const spo2Info = getSpo2Status(signals.spo2, signals.finger, signals.measuring);
   const hrvInfo = getHrvStatus(signals.hrv_sdnn, signals.finger, signals.measuring);
 
-  // BioAmp noise detection: when BioAmp EXG is NOT connected, GPIO 34 reads floating ADC noise.
-  // Noise signature: beta dominates (>70%), attention pegged at 100, alpha + theta very low.
-  // This flag warns the user that EEG values are from electrical noise, not brain signals.
+  // BioAmp floating ADC noise detection
   const bioampNoise = isLive && signals.beta > 70 && signals.attention >= 100 && signals.alpha < 15;
 
+  const formatNum = (val) => (typeof val === 'number' && val % 1 !== 0 ? val.toFixed(1) : val);
+
   return (
-    <>
-      <style>{`
-        @keyframes pulseHeart {
-          0% { transform: scale(1); }
-          15% { transform: scale(1.22); }
-          30% { transform: scale(1); }
-          45% { transform: scale(1.15); }
-          60% { transform: scale(1); }
-          100% { transform: scale(1); }
-        }
-        .heart-pulsing {
-          animation: pulseHeart 1.1s infinite;
-          display: inline-block;
-        }
-      `}</style>
-
-      <button className="back-to-dash" onClick={() => navigate('/')}>
-        <FiArrowLeft size={16} /> Back to Dashboard
-      </button>
-      <div className="page-header" style={{ marginBottom: '2rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' }}>
-          <span className="medical-header-badge">
-            <FaWaveSquare size={13} /> Hardware Telemetry
-          </span>
-          {/* ── Live Connection Status Badge ───────────── */}
-          <span style={{
-            display: 'inline-flex', alignItems: 'center', gap: '6px',
-            background: `${statusColor}18`, border: `1.5px solid ${statusColor}`,
-            color: statusColor, padding: '4px 12px', borderRadius: '20px',
-            fontSize: '0.82rem', fontWeight: 800,
-          }}>
-            {statusIcon} {statusText}
-          </span>
-          {llmAvailable && (
-            <span style={{
-              display: 'inline-flex', alignItems: 'center', gap: '5px',
-              background: 'rgba(139,92,246,0.12)', border: '1.5px solid #8B5CF6',
-              color: '#8B5CF6', padding: '4px 12px', borderRadius: '20px',
-              fontSize: '0.82rem', fontWeight: 800,
-            }}>
-              <FaBrain size={12} /> LLM Active
-            </span>
-          )}
-        </div>
-        <h1 style={{ fontSize: '2.2rem' }}>Multi-Modal Hardware Telemetry</h1>
-        <p style={{ fontSize: '1.02rem' }}>
-          {isLive
-            ? 'Streaming live BioAmp EXG EEG & MAX30102 SpO2/Heart Rate telemetry via ESP32 WiFi'
-            : 'BioAmp EXG EEG spectrum & MAX30102 Pulse Oximetry calibration with Vedantic remediation'}
-        </p>
-      </div>
-
-      {/* ── Signal Source Card ──────────────────────────────────── */}
-      <div className="card" style={{ marginBottom: '2rem', padding: '1.85rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.25rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-          <h4 style={{ fontSize: '1.25rem', margin: 0 }}>
-            {isLive ? '🟢 Live ESP32 Telemetry Stream (EEG + SpO2)' : 'Signal Source — BioAmp EEG & Pulse Calibration'}
-          </h4>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
-            <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.98rem', fontWeight: 600, cursor: 'pointer' }}>
-              <input type="checkbox" checked={useML} onChange={(e) => setUseML(e.target.checked)} />
-              ML Gaussian Classifier
-            </label>
-            {llmAvailable && (
-              <label style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', fontSize: '0.98rem', fontWeight: 600, cursor: 'pointer', color: '#8B5CF6' }}>
-                <input type="checkbox" checked={useLLMCalibration} onChange={(e) => setUseLLMCalibration(e.target.checked)} />
-                <FaBrain size={13} /> LLM Calibration
-              </label>
-            )}
-          </div>
-        </div>
-
-        {isLive ? (
-          <div style={{
-            background: 'rgba(16,185,129,0.08)', border: '1px solid rgba(16,185,129,0.25)',
-            borderRadius: '12px', padding: '1rem 1.25rem', marginBottom: '1rem',
-            display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap',
-          }}>
-            <FiZap size={18} color="#10B981" />
-            <span style={{ fontSize: '0.95rem', fontWeight: 700, color: '#10B981' }}>
-              Auto-populating from ESP32 live stream — EEG & SpO2 updates every 500ms
-            </span>
-            <button className="btn btn-secondary btn-sm" onClick={reconnect} style={{ marginLeft: 'auto', fontSize: '0.85rem' }}>
-              Reconnect
-            </button>
-          </div>
-        ) : (
-          <div style={{
-            background: 'rgba(245,158,11,0.08)', border: '1px solid rgba(245,158,11,0.25)',
-            borderRadius: '12px', padding: '0.85rem 1.25rem', marginBottom: '1rem',
-            fontSize: '0.92rem', color: '#92400E',
-          }}>
-            <FiWifiOff size={14} style={{ marginRight: '6px' }} />
-            ESP32 in standby — using manual calibration sliders. Connect your BioAmp & MAX30102 hardware to stream live telemetry.
-          </div>
-        )}
-
-        {/* ── EEG Calibration Sliders ── */}
-        <div style={{ fontSize: '0.86rem', fontWeight: 800, textTransform: 'uppercase', color: 'var(--text-secondary)', marginBottom: '0.65rem' }}>
-          Brainwave Spectrum Calibration
-        </div>
-        <div className="gauges-row" style={{ gridTemplateColumns: 'repeat(4,1fr)', gap: '1.25rem', marginBottom: '1.5rem' }}>
-          <SliderInput label="EEG Attention" min={0} max={100} value={signals.attention} onChange={v => updateSignal('attention', v)} disabled={isLive} />
-          <SliderInput label="Alpha Wave" min={0} max={100} value={signals.alpha} onChange={v => updateSignal('alpha', v)} disabled={isLive} />
-          <SliderInput label="Beta Wave" min={0} max={100} value={signals.beta} onChange={v => updateSignal('beta', v)} disabled={isLive} />
-          <SliderInput label="Theta Wave" min={0} max={100} value={signals.theta} onChange={v => updateSignal('theta', v)} disabled={isLive} />
-        </div>
-
-        {/* ── Pulse, SpO2 & HRV Sliders (Manual standby mode) ── */}
-        <div style={{ fontSize: '0.86rem', fontWeight: 800, textTransform: 'uppercase', color: 'var(--text-secondary)', marginBottom: '0.65rem' }}>
-          Cardiovascular & Oxygenation Calibration
-        </div>
-        <div className="gauges-row" style={{ gridTemplateColumns: 'repeat(3,1fr)', gap: '1.25rem', marginBottom: '1rem' }}>
-          <SliderInput label="Heart Rate (BPM)" min={0} max={200} value={signals.bpm} onChange={v => updateSignal('bpm', v)} disabled={isLive} />
-          <SliderInput label="Blood Oxygen SpO2 (%)" min={0} max={100} value={signals.spo2} onChange={v => updateSignal('spo2', v)} disabled={isLive} />
-          <SliderInput label="HRV SDNN (ms)" min={0} max={150} value={signals.hrv_sdnn} onChange={v => updateSignal('hrv_sdnn', v)} disabled={isLive} />
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', marginTop: '1rem', flexWrap: 'wrap', gap: '1rem' }}>
-          <button className="btn btn-primary" onClick={runClassification} style={{ padding: '0.85rem 1.85rem', fontSize: '1.02rem' }}>
-            {isLive ? 'Classify Live Biosignals' : 'Analyze Multi-Modal Biosignals'}
+    <div className="hw-page">
+      {/* ── Minimal Top Bar ───────────────────────────────────── */}
+      <header className="hw-topbar">
+        <div className="hw-topbar-left">
+          <button className="hw-breadcrumb-btn" onClick={() => navigate('/')}>
+            <FiArrowLeft size={14} /> Dashboard
           </button>
-          {llmAvailable && classification && (
-            <button className="btn btn-secondary" onClick={fetchNeuralInsight} disabled={insightLoading} style={{ padding: '0.85rem 1.5rem', fontSize: '0.98rem', display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <FaBrain size={14} /> {insightLoading ? 'Analyzing...' : 'AI Neural Insight'}
+          <h1 className="hw-title">Hardware Telemetry</h1>
+          <p className="hw-subtitle">
+            {isLive
+              ? 'Streaming live BioAmp EXG brainwaves & MAX30102 pulse oximetry via ESP32'
+              : 'Calibrate multi-modal biosignals or connect ESP32 hardware for live telemetry'}
+          </p>
+        </div>
+
+        <div className="hw-status-cluster">
+          <span className={statusPillClass}>
+            <span
+              className={`hw-dot ${isLive ? 'hw-dot-pulse' : ''}`}
+              style={{ background: statusDotColor }}
+            />
+            {isLive ? <FiWifi size={13} /> : <FiWifiOff size={13} />}
+            {statusText}
+          </span>
+
+          {llmAvailable && (
+            <span className="hw-pill hw-pill-ai">
+              <FaBrain size={12} /> AI Ready
+            </span>
+          )}
+
+          {isLive && (
+            <button className="hw-icon-btn" onClick={reconnect} title="Reconnect stream">
+              <FiRefreshCw size={13} /> Sync
             </button>
           )}
-          {savedMessage && (
-            <span style={{ color: 'var(--sage)', fontWeight: 700, fontSize: '0.95rem', display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-              <FiCheckCircle size={16} /> {savedMessage}
+        </div>
+      </header>
+
+      {/* ── Cardiovascular Vitals Bento ───────────────────────── */}
+      <section>
+        <div className="hw-section-head">
+          <div className="hw-section-title">
+            <FaHeartPulse size={13} color="#EF4444" />
+            Cardiovascular &amp; Pulse Oximetry
+          </div>
+          <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+            MAX30102 Optical Sensor
+          </span>
+        </div>
+
+        <div className="hw-vitals-grid">
+          {/* Heart Rate */}
+          <div className="hw-vital-card">
+            <div className="hw-vital-top">
+              <div>
+                <div className="hw-vital-label">Heart Rate</div>
+                <div className="hw-vital-readout">
+                  <span className="hw-vital-num">
+                    {signals.bpm > 0 ? Math.round(signals.bpm) : '--'}
+                  </span>
+                  <span className="hw-vital-unit">BPM</span>
+                </div>
+              </div>
+              <div
+                className="hw-vital-icon"
+                style={{ background: 'rgba(239, 68, 68, 0.09)', color: '#EF4444' }}
+              >
+                <FaHeartPulse size={20} className={signals.bpm > 0 ? 'hw-heart-pulsing' : ''} />
+              </div>
+            </div>
+            <div className="hw-vital-foot">
+              <div className="hw-vital-bar-track">
+                <div
+                  className="hw-vital-bar-fill"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, (signals.bpm / 180) * 100))}%`,
+                    background: '#EF4444',
+                  }}
+                />
+              </div>
+              <div className="hw-vital-status" style={{ color: bpmInfo.color }}>
+                <span className="hw-dot" style={{ background: bpmInfo.color }} />
+                {bpmInfo.text}
+              </div>
+            </div>
+          </div>
+
+          {/* Blood Oxygen */}
+          <div className="hw-vital-card">
+            <div className="hw-vital-top">
+              <div>
+                <div className="hw-vital-label">Blood Oxygen</div>
+                <div className="hw-vital-readout">
+                  <span className="hw-vital-num">
+                    {signals.spo2 > 0 ? Math.round(signals.spo2) : '--'}
+                  </span>
+                  <span className="hw-vital-unit">% SpO₂</span>
+                </div>
+              </div>
+              <div
+                className="hw-vital-icon"
+                style={{ background: 'rgba(14, 165, 233, 0.09)', color: '#0EA5E9' }}
+              >
+                <FiDroplet size={20} />
+              </div>
+            </div>
+            <div className="hw-vital-foot">
+              <div className="hw-vital-bar-track">
+                <div
+                  className="hw-vital-bar-fill"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, signals.spo2))}%`,
+                    background: '#0EA5E9',
+                  }}
+                />
+              </div>
+              <div className="hw-vital-status" style={{ color: spo2Info.color }}>
+                <span className="hw-dot" style={{ background: spo2Info.color }} />
+                {spo2Info.text}
+              </div>
+            </div>
+          </div>
+
+          {/* HRV SDNN */}
+          <div className="hw-vital-card">
+            <div className="hw-vital-top">
+              <div>
+                <div className="hw-vital-label">Heart Rate Variability</div>
+                <div className="hw-vital-readout">
+                  <span className="hw-vital-num">
+                    {signals.hrv_sdnn > 0 ? Math.round(signals.hrv_sdnn) : '--'}
+                  </span>
+                  <span className="hw-vital-unit">ms SDNN</span>
+                </div>
+              </div>
+              <div
+                className="hw-vital-icon"
+                style={{ background: 'rgba(139, 92, 246, 0.09)', color: '#8B5CF6' }}
+              >
+                <FiActivity size={20} />
+              </div>
+            </div>
+            <div className="hw-vital-foot">
+              <div className="hw-vital-bar-track">
+                <div
+                  className="hw-vital-bar-fill"
+                  style={{
+                    width: `${Math.min(100, Math.max(0, (signals.hrv_sdnn / 120) * 100))}%`,
+                    background: '#8B5CF6',
+                  }}
+                />
+              </div>
+              <div className="hw-vital-status" style={{ color: hrvInfo.color }}>
+                <span className="hw-dot" style={{ background: hrvInfo.color }} />
+                {hrvInfo.text}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ── EEG Brainwave Spectrum Strip ──────────────────────── */}
+      <section>
+        <div className="hw-section-head">
+          <div className="hw-section-title">
+            <FiZap size={13} color="#4C72FF" />
+            Brainwave Spectrum
+          </div>
+          {bioampNoise ? (
+            <span className="hw-noise-pill" title="GPIO 34 floating ADC noise detected — connect BioAmp EXG electrodes for live brain signals">
+              <FiCpu size={12} /> Floating ADC Noise — Connect BioAmp EXG
+            </span>
+          ) : (
+            <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)', fontWeight: 600 }}>
+              BioAmp EXG Frontal Channel
             </span>
           )}
         </div>
-      </div>
 
-      {/* ── Cardiovascular & SpO2 Telemetry Cards ────────────── */}
-      <div className="section-label" style={{ marginBottom: '1rem' }}>
-        <FaHeartPulse size={14} style={{ marginRight: '6px', color: '#EF4444' }} />
-        CARDIOVASCULAR & PULSE OXIMETRY (MAX30102)
-      </div>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '1.5rem', marginBottom: '2.5rem' }}>
-        {/* Heart Rate Card */}
-        <div className="card" style={{ padding: '1.75rem', borderLeft: '5px solid #EF4444', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <div>
-              <span style={{ fontSize: '0.84rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)' }}>
-                Heart Rate / Pulse
-              </span>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '4px' }}>
-                <span style={{ fontSize: '2.8rem', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.1 }}>
-                  {signals.bpm && signals.bpm > 0 ? signals.bpm : '--'}
-                </span>
-                <span style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-secondary)' }}>BPM</span>
-              </div>
-            </div>
-            <div style={{
-              width: 52, height: 52, borderRadius: '14px',
-              background: 'rgba(239,68,68,0.12)', color: '#EF4444',
-              display: 'flex', alignItems: 'center', justifyContent: 'center'
-            }}>
-              <FaHeartPulse size={26} className={signals.bpm > 0 ? 'heart-pulsing' : ''} />
-            </div>
-          </div>
-          <div style={{
-            marginTop: '1.25rem', padding: '8px 12px', borderRadius: '10px',
-            background: 'var(--bg-subtle)', border: '1px solid var(--border)',
-            fontSize: '0.92rem', fontWeight: 700, color: bpmInfo.color,
-            display: 'flex', alignItems: 'center', gap: '8px'
-          }}>
-            <span style={{ width: 8, height: 8, borderRadius: '50%', background: bpmInfo.color, display: 'inline-block' }}></span>
-            {bpmInfo.text}
-          </div>
+        <div className="hw-eeg-grid">
+          <EegMetricTile label="Attention" hz="Focus" value={formatNum(signals.attention)} unit="/100" pct={signals.attention} color="#4C72FF" />
+          <EegMetricTile label="Alpha" hz="8–13 Hz" value={formatNum(signals.alpha)} unit="%" pct={signals.alpha} color="#10B981" />
+          <EegMetricTile label="Beta" hz="13–30 Hz" value={formatNum(signals.beta)} unit="%" pct={signals.beta} color="#F59E0B" />
+          <EegMetricTile label="Theta" hz="4–8 Hz" value={formatNum(signals.theta)} unit="%" pct={signals.theta} color="#3B82F6" />
+          <EegMetricTile label="β / α Ratio" hz="Arousal" value={signals.baRatio.toFixed(2)} unit="idx" pct={Math.min(100, signals.baRatio * 25)} color="#8B5CF6" />
         </div>
+      </section>
 
-        {/* SpO2 Card */}
-        <div className="card" style={{ padding: '1.75rem', borderLeft: '5px solid #0EA5E9', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <div>
-              <span style={{ fontSize: '0.84rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)' }}>
-                Blood Oxygen Saturation
-              </span>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '4px' }}>
-                <span style={{ fontSize: '2.8rem', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.1 }}>
-                  {signals.spo2 && signals.spo2 > 0 ? `${signals.spo2}` : '--'}
-                </span>
-                <span style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-secondary)' }}>% SpO₂</span>
-              </div>
-            </div>
-            <div style={{
-              width: 52, height: 52, borderRadius: '14px',
-              background: 'rgba(14,165,233,0.12)', color: '#0EA5E9',
-              display: 'flex', alignItems: 'center', justifyContent: 'center'
-            }}>
-              <FiDroplet size={26} />
-            </div>
-          </div>
-          <div style={{
-            marginTop: '1.25rem', padding: '8px 12px', borderRadius: '10px',
-            background: 'var(--bg-subtle)', border: '1px solid var(--border)',
-            fontSize: '0.92rem', fontWeight: 700, color: spo2Info.color,
-            display: 'flex', alignItems: 'center', gap: '8px'
-          }}>
-            <span style={{ width: 8, height: 8, borderRadius: '50%', background: spo2Info.color, display: 'inline-block' }}></span>
-            {spo2Info.text}
-          </div>
-        </div>
-
-        {/* HRV SDNN Card */}
-        <div className="card" style={{ padding: '1.75rem', borderLeft: '5px solid #8B5CF6', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-            <div>
-              <span style={{ fontSize: '0.84rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', color: 'var(--text-secondary)' }}>
-                Heart Rate Variability (HRV)
-              </span>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginTop: '4px' }}>
-                <span style={{ fontSize: '2.8rem', fontWeight: 800, color: 'var(--text-primary)', lineHeight: 1.1 }}>
-                  {signals.hrv_sdnn && signals.hrv_sdnn > 0 ? Math.round(signals.hrv_sdnn) : '--'}
-                </span>
-                <span style={{ fontSize: '1.1rem', fontWeight: 700, color: 'var(--text-secondary)' }}>ms SDNN</span>
-              </div>
-            </div>
-            <div style={{
-              width: 52, height: 52, borderRadius: '14px',
-              background: 'rgba(139,92,246,0.12)', color: '#8B5CF6',
-              display: 'flex', alignItems: 'center', justifyContent: 'center'
-            }}>
-              <FiActivity size={26} />
-            </div>
-          </div>
-          <div style={{
-            marginTop: '1.25rem', padding: '8px 12px', borderRadius: '10px',
-            background: 'var(--bg-subtle)', border: '1px solid var(--border)',
-            fontSize: '0.92rem', fontWeight: 700, color: hrvInfo.color,
-            display: 'flex', alignItems: 'center', gap: '8px'
-          }}>
-            <span style={{ width: 8, height: 8, borderRadius: '50%', background: hrvInfo.color, display: 'inline-block' }}></span>
-            {hrvInfo.text}
-          </div>
-        </div>
-      </div>
-
-      {/* ── Real-Time EEG & Pulse Spectrum Charts ─────── */}
+      {/* ── Real-Time Telemetry Waveform Chart ────────────────── */}
       {chartData.length > 3 && (
-        <>
-          <div className="section-label" style={{ marginBottom: '1rem' }}>REAL-TIME MULTI-MODAL TELEMETRY GRAPH</div>
-          {bioampNoise && (
-            <div style={{
-              background: 'rgba(245,158,11,0.1)', border: '1.5px solid rgba(245,158,11,0.4)',
-              borderRadius: '12px', padding: '0.85rem 1.25rem', marginBottom: '1rem',
-              fontSize: '0.92rem', color: '#92400E', display: 'flex', alignItems: 'flex-start', gap: '0.75rem',
-            }}>
-              <FiCpu size={18} color="#F59E0B" style={{ flexShrink: 0, marginTop: '2px' }} />
-              <div>
-                <strong>BioAmp EXG Not Connected</strong> — EEG readings are from ADC noise on GPIO 34 (floating pin).
-                Beta dominance (~{signals.beta.toFixed(0)}%) and Attention pegged at 100 are characteristic of electrical noise, not brain signals.
-                Connect BioAmp EXG electrodes to GPIO 34 for real EEG data.
-              </div>
+        <section className="hw-chart-card">
+          <div className="hw-section-head" style={{ marginBottom: '1rem' }}>
+            <div className="hw-section-title">Live Telemetry Stream</div>
+            <div className="hw-chart-series-pills">
+              {CHART_SERIES.map((s) => (
+                <button
+                  key={s.key}
+                  type="button"
+                  onClick={() => toggleSeries(s.key)}
+                  className={`hw-series-pill ${hiddenSeries[s.key] ? 'hidden' : ''}`}
+                >
+                  <span className="hw-dot" style={{ background: s.color }} />
+                  {s.label}
+                </button>
+              ))}
             </div>
-          )}
-          <div className="card" style={{ padding: '1.5rem', marginBottom: '2.5rem' }}>
-            <ResponsiveContainer width="100%" height={240}>
-              <LineChart data={chartData} margin={{ top: 5, right: 20, left: 0, bottom: 5 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" />
-                <XAxis dataKey="idx" tick={false} />
-                <YAxis tick={{ fontSize: 12 }} />
-                <Tooltip contentStyle={{ borderRadius: '12px', border: '1px solid var(--border)', fontSize: '0.9rem' }} />
-                <Legend wrapperStyle={{ fontSize: '0.88rem' }} />
-                <Line type="monotone" dataKey="alpha" stroke="#10B981" strokeWidth={2} dot={false} name="Alpha Wave (8-13Hz)" />
-                <Line type="monotone" dataKey="beta" stroke="#F59E0B" strokeWidth={2} dot={false} name="Beta Wave (13-30Hz)" />
-                <Line type="monotone" dataKey="theta" stroke="#3B82F6" strokeWidth={2} dot={false} name="Theta Wave (4-8Hz)" />
-                <Line type="monotone" dataKey="attention" stroke="#8B5CF6" strokeWidth={1.5} dot={false} name="EEG Attention" strokeDasharray="5 5" />
-                <Line type="monotone" dataKey="bpm" stroke="#EF4444" strokeWidth={2} dot={false} name="Heart Rate (BPM)" connectNulls={true} />
-              </LineChart>
-            </ResponsiveContainer>
           </div>
-        </>
+
+          <ResponsiveContainer width="100%" height={230}>
+            <LineChart data={chartData} margin={{ top: 6, right: 12, left: -16, bottom: 2 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="rgba(15, 23, 42, 0.06)" vertical={false} />
+              <XAxis dataKey="idx" tick={false} axisLine={false} tickLine={false} />
+              <YAxis tick={{ fontSize: 11, fill: '#94A3B8' }} axisLine={false} tickLine={false} />
+              <Tooltip
+                contentStyle={{
+                  borderRadius: '14px',
+                  border: '1px solid rgba(15, 23, 42, 0.08)',
+                  background: 'rgba(255, 255, 255, 0.94)',
+                  backdropFilter: 'blur(8px)',
+                  boxShadow: '0 8px 24px rgba(15, 23, 42, 0.08)',
+                  fontSize: '0.82rem',
+                }}
+              />
+              {CHART_SERIES.map(
+                (s) =>
+                  !hiddenSeries[s.key] && (
+                    <Line
+                      key={s.key}
+                      type="monotone"
+                      dataKey={s.key}
+                      stroke={s.color}
+                      strokeWidth={2}
+                      strokeDasharray={s.dashed ? '4 4' : undefined}
+                      dot={false}
+                      name={s.label}
+                      connectNulls={s.key === 'bpm'}
+                      isAnimationActive={false}
+                    />
+                  )
+              )}
+            </LineChart>
+          </ResponsiveContainer>
+        </section>
       )}
 
-      {/* ── EEG Band Gauges ── */}
-      <div className="section-label" style={{ marginBottom: '1rem' }}>
-        EEG TELEMETRY METRICS
-        {bioampNoise && (
-          <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#F59E0B', marginLeft: '10px', textTransform: 'none', letterSpacing: 0 }}>
-            ⚠ ADC Noise — BioAmp EXG not connected
-          </span>
-        )}
-      </div>
-      <div className="gauges-row" style={{ gap: '1.25rem', marginBottom: '2.5rem' }}>
-        <GaugeCard label="EEG Attention" value={signals.attention} unit="/100" />
-        <GaugeCard label="Alpha Wave (8-13Hz)" value={signals.alpha} unit="%" />
-        <GaugeCard label="Beta Wave (13-30Hz)" value={signals.beta} unit="%" />
-        <GaugeCard label="Theta Wave (4-8Hz)" value={signals.theta} unit="%" />
-        <GaugeCard label="Beta/Alpha Ratio" value={signals.baRatio} unit="ratio" />
-      </div>
-
-      {/* ── LLM Neural Insight Panel ──────────────────────────── */}
-      {neuralInsight && (
-        <>
-          <div className="section-label" style={{ marginBottom: '1rem' }}>
-            <FaBrain size={13} style={{ marginRight: '6px' }} /> AI NEURAL ANALYSIS (LLM)
+      {/* ── Signal Studio & Calibration Deck ──────────────────── */}
+      <section className="hw-studio-card">
+        <div className="hw-studio-header">
+          <div className="hw-studio-title-group">
+            <h4 className="hw-studio-title">
+              <FiSliders size={16} color="var(--primary)" />
+              {isLive ? 'Live Stream & Classifier Controls' : 'Signal Calibration Studio'}
+            </h4>
+            <span className="hw-studio-sub">
+              {isLive
+                ? 'Receiving real-time 500ms ESP32 packets — manual sliders locked'
+                : 'Adjust biosignal levels manually or pick a baseline preset to analyze'}
+            </span>
           </div>
-          <div className="card" style={{ marginBottom: '2rem', padding: '1.85rem', borderLeft: '5px solid #8B5CF6', background: 'linear-gradient(135deg, rgba(139,92,246,0.06), rgba(76,114,255,0.04))' }}>
-            {neuralInsight.summary && (
-              <p style={{ fontSize: '1.05rem', lineHeight: '1.7', marginBottom: '1rem', color: 'var(--text-primary)' }}>
-                {neuralInsight.summary}
-              </p>
+
+          <div className="hw-studio-controls">
+            <button
+              type="button"
+              className={`hw-toggle-pill ${useML ? 'active' : ''}`}
+              onClick={() => setUseML((v) => !v)}
+            >
+              <span className="hw-switch-track">
+                <span className="hw-switch-thumb" />
+              </span>
+              ML Classifier
+            </button>
+
+            {llmAvailable && (
+              <button
+                type="button"
+                className={`hw-toggle-pill ${useLLMCalibration ? 'active-ai' : ''}`}
+                onClick={() => setUseLLMCalibration((v) => !v)}
+              >
+                <span className="hw-switch-track">
+                  <span className="hw-switch-thumb" />
+                </span>
+                LLM Calibration
+              </button>
             )}
-            {neuralInsight.insights && neuralInsight.insights.length > 0 && (
-              <div style={{ marginBottom: '1rem' }}>
-                <div style={{ fontSize: '0.85rem', fontWeight: 800, textTransform: 'uppercase', color: '#8B5CF6', marginBottom: '0.5rem' }}>Key Observations</div>
-                <ul style={{ margin: 0, paddingLeft: '1.25rem', fontSize: '0.96rem', lineHeight: '1.7', color: 'var(--text-secondary)' }}>
+
+            <button
+              type="button"
+              className="hw-icon-btn"
+              onClick={() => setManualCalibrationOpen((prev) => !(prev ?? !isLive))}
+            >
+              {showCalibration ? <FiChevronUp size={14} /> : <FiChevronDown size={14} />}
+              {showCalibration ? 'Hide Sliders' : 'Show Sliders'}
+            </button>
+          </div>
+        </div>
+
+        {showCalibration && (
+          <>
+            {!isLive && (
+              <div className="hw-preset-bar">
+                <div className="hw-presets">
+                  <span className="hw-preset-label">Quick Presets</span>
+                  {PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className="hw-preset-chip"
+                      onClick={() => applyPreset(p.values)}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <button type="button" className="hw-preset-chip" onClick={resetSignals}>
+                  <FiRotateCcw size={11} style={{ marginRight: 4, verticalAlign: '-1px' }} />
+                  Reset All
+                </button>
+              </div>
+            )}
+
+            <div className="hw-calibration-grid">
+              <div className="hw-calibration-box">
+                <div className="hw-calibration-box-title">Brainwave Spectrum</div>
+                <div className="hw-sliders-2col">
+                  <SliderInput label="EEG Attention" min={0} max={100} value={signals.attention} onChange={(v) => updateSignal('attention', v)} disabled={isLive} />
+                  <SliderInput label="Alpha Wave" min={0} max={100} value={signals.alpha} onChange={(v) => updateSignal('alpha', v)} disabled={isLive} />
+                  <SliderInput label="Beta Wave" min={0} max={100} value={signals.beta} onChange={(v) => updateSignal('beta', v)} disabled={isLive} />
+                  <SliderInput label="Theta Wave" min={0} max={100} value={signals.theta} onChange={(v) => updateSignal('theta', v)} disabled={isLive} />
+                </div>
+              </div>
+
+              <div className="hw-calibration-box">
+                <div className="hw-calibration-box-title">Cardiovascular &amp; Oxygenation</div>
+                <div className="hw-sliders-1col">
+                  <SliderInput label="Heart Rate (BPM)" min={0} max={200} value={signals.bpm} onChange={(v) => updateSignal('bpm', v)} disabled={isLive} />
+                  <SliderInput label="Blood Oxygen SpO₂ (%)" min={0} max={100} value={signals.spo2} onChange={(v) => updateSignal('spo2', v)} disabled={isLive} />
+                  <SliderInput label="HRV SDNN (ms)" min={0} max={150} value={signals.hrv_sdnn} onChange={(v) => updateSignal('hrv_sdnn', v)} disabled={isLive} />
+                </div>
+              </div>
+            </div>
+          </>
+        )}
+
+        <div className="hw-action-bar">
+          <div className="hw-action-buttons">
+            <button type="button" className="hw-btn-primary" onClick={runClassification}>
+              <FiActivity size={16} />
+              {isLive ? 'Classify Live Biosignals' : 'Analyze Biosignals'}
+            </button>
+
+            {llmAvailable && classification && (
+              <button
+                type="button"
+                className="hw-btn-ghost"
+                onClick={fetchNeuralInsight}
+                disabled={insightLoading}
+              >
+                <FaBrain size={14} />
+                {insightLoading ? 'Generating Insight...' : 'AI Neural Insight'}
+              </button>
+            )}
+          </div>
+
+          {savedMessage && (
+            <span className="hw-saved-badge">
+              <FiCheckCircle size={15} /> {savedMessage}
+            </span>
+          )}
+        </div>
+      </section>
+
+      {/* ── LLM Neural Insight ────────────────────────────────── */}
+      {neuralInsight && (
+        <section className="hw-ai-card">
+          <div className="hw-section-head" style={{ marginBottom: 0 }}>
+            <div className="hw-section-title" style={{ color: '#7C3AED' }}>
+              <FaBrain size={13} /> AI Neural Analysis
+            </div>
+          </div>
+          {neuralInsight.summary && (
+            <p style={{ margin: 0, fontSize: '0.96rem', lineHeight: 1.65, color: 'var(--text-primary)' }}>
+              {neuralInsight.summary}
+            </p>
+          )}
+          <div className="hw-ai-cols">
+            {neuralInsight.insights?.length > 0 && (
+              <div>
+                <div style={{ fontSize: '0.74rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#7C3AED', marginBottom: '0.45rem' }}>
+                  Key Observations
+                </div>
+                <ul className="hw-ai-list">
                   {neuralInsight.insights.map((ins, i) => <li key={i}>{ins}</li>)}
                 </ul>
               </div>
             )}
-            {neuralInsight.recommendations && neuralInsight.recommendations.length > 0 && (
-              <div style={{ marginBottom: '1rem' }}>
-                <div style={{ fontSize: '0.85rem', fontWeight: 800, textTransform: 'uppercase', color: '#10B981', marginBottom: '0.5rem' }}>Recommendations</div>
-                <ul style={{ margin: 0, paddingLeft: '1.25rem', fontSize: '0.96rem', lineHeight: '1.7', color: 'var(--text-secondary)' }}>
+            {neuralInsight.recommendations?.length > 0 && (
+              <div>
+                <div style={{ fontSize: '0.74rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: '#059669', marginBottom: '0.45rem' }}>
+                  Recommendations
+                </div>
+                <ul className="hw-ai-list">
                   {neuralInsight.recommendations.map((rec, i) => <li key={i}>{rec}</li>)}
                 </ul>
               </div>
             )}
-            {neuralInsight.neuralPattern && (
-              <div style={{ background: 'rgba(139,92,246,0.08)', border: '1px solid rgba(139,92,246,0.2)', borderRadius: '12px', padding: '10px 16px', fontSize: '0.94rem', color: 'var(--text-primary)' }}>
-                <strong style={{ color: '#8B5CF6' }}>Physiological Pattern:</strong> {neuralInsight.neuralPattern}
-              </div>
-            )}
           </div>
-        </>
+          {neuralInsight.neuralPattern && (
+            <div style={{ background: 'rgba(255,255,255,0.75)', border: '1px solid rgba(139,92,246,0.18)', borderRadius: '12px', padding: '0.7rem 1rem', fontSize: '0.88rem', color: 'var(--text-primary)' }}>
+              <strong style={{ color: '#7C3AED' }}>Physiological Pattern:</strong> {neuralInsight.neuralPattern}
+            </div>
+          )}
+        </section>
       )}
 
       {/* ── LLM Calibration Notice ────────────────────────────── */}
       {llmCalibration && (
-        <div style={{ background: 'rgba(139,92,246,0.08)', border: '1.5px solid rgba(139,92,246,0.3)', borderRadius: '14px', padding: '1rem 1.25rem', marginBottom: '1.5rem', display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
-          <FaBrain size={18} color="#8B5CF6" style={{ flexShrink: 0, marginTop: '2px' }} />
-          <div style={{ fontSize: '0.95rem', lineHeight: '1.6' }}>
-            <strong style={{ color: '#8B5CF6' }}>LLM Calibration:</strong>{' '}
-            {llmCalibration.reasoning}
+        <div
+          style={{
+            background: 'rgba(139, 92, 246, 0.06)',
+            border: '1px solid rgba(139, 92, 246, 0.22)',
+            borderRadius: '16px',
+            padding: '0.95rem 1.2rem',
+            display: 'flex',
+            alignItems: 'flex-start',
+            gap: '0.75rem',
+            fontSize: '0.9rem',
+            lineHeight: 1.55,
+          }}
+        >
+          <FaBrain size={16} color="#8B5CF6" style={{ flexShrink: 0, marginTop: '3px' }} />
+          <div>
+            <strong style={{ color: '#7C3AED' }}>LLM Calibration:</strong> {llmCalibration.reasoning}
             {llmCalibration.suggestedState && llmCalibration.suggestedState !== classification?.state && (
-              <span style={{ display: 'block', marginTop: '4px', fontWeight: 700, color: '#8B5CF6' }}>
-                Suggested adjustment: {llmCalibration.suggestedState} (Confidence: {Math.round((llmCalibration.calibratedConfidence || 0.7) * 100)}%)
+              <span style={{ display: 'block', marginTop: '4px', fontWeight: 700, color: '#7C3AED' }}>
+                Suggested state: {llmCalibration.suggestedState} ({Math.round((llmCalibration.calibratedConfidence || 0.7) * 100)}% confidence)
               </span>
             )}
           </div>
         </div>
       )}
 
+      {/* ── Classification Results & Gita Wisdom ──────────────── */}
       {classification ? (
         <>
-          <div className="section-label" style={{ marginTop: '1.5rem', marginBottom: '1rem' }}>ASSESSMENT & CLASSIFICATION</div>
-          <div className="grid-2" style={{ gap: '2rem', marginBottom: '2rem' }}>
-            <div>
-              <div style={{ textAlign: 'center', marginBottom: '1.25rem' }}>
-                <span className={`state-badge ${getStateClass(classification.state)}`} style={{ fontSize: '1.1rem', padding: '6px 18px' }}>{classification.state}</span>
-              </div>
-              <div style={{ textAlign: 'center', fontSize: '0.95rem', color: 'var(--text-secondary)', marginBottom: '1.25rem' }}>
-                {classification.method} · Confidence: <strong style={{color:'var(--primary)'}}>{Math.min(69.8, Math.round((classification.confidence || 0.698) * 100))}%</strong> · Dynamic Accuracy: <strong style={{color:'var(--accent)'}}>{classification.dynamicAccuracy || 69.8}%</strong>
-              </div>
-              <div className="grid-2" style={{ gap: '1rem', marginBottom: '1.25rem' }}>
-                <div className="metric-card" style={{ padding: '1.25rem' }}>
-                  <div className="metric-label" style={{ fontSize: '0.88rem' }}>Stress Index</div>
-                  <div className="metric-value" style={{ fontSize: '1.75rem' }}>{Math.round(classification.stressIdx)}/100</div>
-                </div>
-                <div className="metric-card" style={{ padding: '1.25rem' }}>
-                  <div className="metric-label" style={{ fontSize: '0.88rem' }}>Calm Score</div>
-                  <div className="metric-value" style={{ fontSize: '1.75rem' }}>{Math.round(classification.calmScore)}/100</div>
-                </div>
-              </div>
-              <div className="section-label" style={{ marginBottom: '0.75rem' }}>ML CLASS PROBABILITIES</div>
-              {classification.proba.map((p, i) => (
-                <div className="confidence-bar-item" key={i} style={{ marginBottom: '0.85rem' }}>
-                  <div className="confidence-bar-header" style={{ fontSize: '0.92rem', marginBottom: '4px' }}>
-                    <span>{BAR_LABELS[i]}</span>
-                    <span style={{fontWeight:800,color:'var(--text-primary)'}}>{(p*100).toFixed(1)}%</span>
-                  </div>
-                  <div className="confidence-bar-track" style={{ height: '8px', borderRadius: '4px' }}>
-                    <div className="confidence-bar-fill" style={{ width: `${p*100}%`, background: BAR_COLORS[i], height: '100%', borderRadius: '4px' }}></div>
-                  </div>
-                </div>
-              ))}
+          <section>
+            <div className="hw-section-head">
+              <div className="hw-section-title">Assessment &amp; Spectral Density</div>
             </div>
-            <div>
-              <div className="section-label" style={{ marginBottom: '1rem' }}>LIVE MULTI-MODAL SPECTRAL DENSITY</div>
-              <div className="card" style={{ background: '#1B1B2D', color: '#fff', padding: '1.85rem', borderRadius: 'var(--radius-lg)', minHeight: 220 }}>
-                <div style={{ fontSize: '0.95rem', opacity: 0.8, marginBottom: '0.75rem', fontWeight: 600 }}>Frontal EEG & Pulse Telemetry</div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.25rem', fontSize: '1rem', marginTop: '1rem' }}>
-                  <div><span style={{color:'var(--green-soft)'}}>●</span> Alpha (8-13 Hz): <strong>{signals.alpha}%</strong></div>
-                  <div><span style={{color:'var(--amber-soft)'}}>●</span> Beta (13-30 Hz): <strong>{signals.beta}%</strong></div>
-                  <div><span style={{color:'var(--blue-soft)'}}>●</span> Theta (4-8 Hz): <strong>{signals.theta}%</strong></div>
-                  <div><span style={{color:'#EF4444'}}>●</span> Heart Rate: <strong>{signals.bpm > 0 ? `${signals.bpm} BPM` : '--'}</strong></div>
-                  <div><span style={{color:'#0EA5E9'}}>●</span> SpO2 Oxygen: <strong>{signals.spo2 > 0 ? `${signals.spo2}%` : '--'}</strong></div>
-                  <div><span style={{color:'#8B5CF6'}}>●</span> HRV SDNN: <strong>{signals.hrv_sdnn > 0 ? `${Math.round(signals.hrv_sdnn)} ms` : '--'}</strong></div>
-                </div>
-                <div style={{ marginTop: '1.75rem', fontSize: '0.92rem', opacity: 0.8 }}>Beta/Alpha Spectral Ratio</div>
-                <div style={{ fontSize: '1.85rem', fontWeight: 800 }}>{signals.baRatio.toFixed(2)}</div>
-                {isLive && (
-                  <div style={{ marginTop: '1rem', fontSize: '0.82rem', opacity: 0.6, display: 'flex', alignItems: 'center', gap: '6px' }}>
-                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: '#10B981', display: 'inline-block' }}></span>
-                    Live stream — {history.length} readings buffered
-                  </div>
-                )}
-              </div>
-            </div>
-          </div>
 
+            <div className="hw-results-grid">
+              {/* Neuro-State & Class Probabilities */}
+              <div className="hw-state-card">
+                <div className="hw-state-header">
+                  <span className={`state-badge ${getStateClass(classification.state)}`} style={{ fontSize: '0.96rem', padding: '0.45rem 1.2rem' }}>
+                    {classification.state}
+                  </span>
+                  <div className="hw-state-meta">
+                    {classification.method} · <strong>{Math.min(69.8, Math.round((classification.confidence || 0.698) * 100))}%</strong> conf · <strong>{classification.dynamicAccuracy || 69.8}%</strong> acc
+                  </div>
+                </div>
+
+                <div className="hw-score-pair">
+                  <div className="hw-score-tile">
+                    <span className="hw-score-tile-label">Stress Index</span>
+                    <div className="hw-score-tile-val">
+                      {Math.round(classification.stressIdx)}
+                      <span>/100</span>
+                    </div>
+                  </div>
+                  <div className="hw-score-tile">
+                    <span className="hw-score-tile-label">Calm Score</span>
+                    <div className="hw-score-tile-val">
+                      {Math.round(classification.calmScore)}
+                      <span>/100</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="hw-proba-list">
+                  <div style={{ fontSize: '0.74rem', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.06em', color: 'var(--text-muted)' }}>
+                    Class Probabilities
+                  </div>
+                  {classification.proba.map((p, i) => (
+                    <div className="hw-proba-row" key={i}>
+                      <div className="hw-proba-head">
+                        <span>{BAR_LABELS[i]}</span>
+                        <span className="hw-proba-pct">{(p * 100).toFixed(1)}%</span>
+                      </div>
+                      <div className="hw-proba-track">
+                        <div className="hw-proba-fill" style={{ width: `${p * 100}%`, background: BAR_COLORS[i] }} />
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Minimal Dark Spectral Density Card */}
+              <div className="hw-spectral-card">
+                <div className="hw-spectral-top">
+                  <span className="hw-spectral-label">Spectral Density</span>
+                  {isLive && (
+                    <span style={{ fontSize: '0.75rem', color: '#34D399', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      <span className="hw-dot hw-dot-pulse" style={{ background: '#34D399' }} />
+                      {history.length} pts
+                    </span>
+                  )}
+                </div>
+
+                <div className="hw-spectral-grid">
+                  <div className="hw-spectral-cell">
+                    <span className="hw-spectral-cell-label">
+                      <span className="hw-dot" style={{ background: 'var(--green-soft)' }} /> Alpha (8–13 Hz)
+                    </span>
+                    <span className="hw-spectral-cell-val">{formatNum(signals.alpha)}%</span>
+                  </div>
+                  <div className="hw-spectral-cell">
+                    <span className="hw-spectral-cell-label">
+                      <span className="hw-dot" style={{ background: 'var(--amber-soft)' }} /> Beta (13–30 Hz)
+                    </span>
+                    <span className="hw-spectral-cell-val">{formatNum(signals.beta)}%</span>
+                  </div>
+                  <div className="hw-spectral-cell">
+                    <span className="hw-spectral-cell-label">
+                      <span className="hw-dot" style={{ background: 'var(--blue-soft)' }} /> Theta (4–8 Hz)
+                    </span>
+                    <span className="hw-spectral-cell-val">{formatNum(signals.theta)}%</span>
+                  </div>
+                  <div className="hw-spectral-cell">
+                    <span className="hw-spectral-cell-label">
+                      <span className="hw-dot" style={{ background: '#EF4444' }} /> Heart Rate
+                    </span>
+                    <span className="hw-spectral-cell-val">{signals.bpm > 0 ? `${Math.round(signals.bpm)} BPM` : '--'}</span>
+                  </div>
+                  <div className="hw-spectral-cell">
+                    <span className="hw-spectral-cell-label">
+                      <span className="hw-dot" style={{ background: '#0EA5E9' }} /> SpO₂
+                    </span>
+                    <span className="hw-spectral-cell-val">{signals.spo2 > 0 ? `${Math.round(signals.spo2)}%` : '--'}</span>
+                  </div>
+                  <div className="hw-spectral-cell">
+                    <span className="hw-spectral-cell-label">
+                      <span className="hw-dot" style={{ background: '#8B5CF6' }} /> HRV SDNN
+                    </span>
+                    <span className="hw-spectral-cell-val">{signals.hrv_sdnn > 0 ? `${Math.round(signals.hrv_sdnn)} ms` : '--'}</span>
+                  </div>
+                </div>
+
+                <div className="hw-spectral-footer">
+                  <div>
+                    <div className="hw-spectral-label" style={{ marginBottom: 4 }}>Beta / Alpha Ratio</div>
+                    <div className="hw-ba-ratio">{signals.baRatio.toFixed(2)}</div>
+                  </div>
+                  <span style={{ fontSize: '0.78rem', color: 'rgba(248, 250, 252, 0.5)' }}>
+                    Frontal EXG + Optical
+                  </span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* ── Gita Remediation & Vedantic Wisdom ──────────────── */}
           {verse && (
-            <>
-              <hr className="divider" style={{ margin: '2rem 0' }} />
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1.25rem', marginBottom: '1.75rem' }}>
+            <section className="hw-wisdom-section">
+              <div className="hw-wisdom-header">
                 <div>
-                  <h2 style={{ margin: '0 0 6px', fontSize: '1.85rem' }}>Gita Remediation & Vedantic Wisdom</h2>
-                  <p style={{ margin: 0, fontSize: '1.02rem' }}>Personalised philosophical grounding and Sanskrit prescriptions for {classification.state}</p>
+                  <h2 className="hw-wisdom-title">Gita Remediation &amp; Vedantic Wisdom</h2>
+                  <p className="hw-wisdom-sub">
+                    Philosophical grounding and somatic steps calibrated for <strong>{classification.state}</strong>
+                  </p>
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', background: 'var(--bg-subtle)', padding: '5px 8px', borderRadius: '12px', border: '1px solid var(--border)', flexWrap: 'wrap' }}>
-                  <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'var(--text-secondary)', marginRight: '4px' }}>Language:</span>
-                  <button type="button" className={`btn ${lang === 'en' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setLang('en')} style={{ fontSize: '0.88rem', padding: '5px 12px', borderRadius: '10px' }}>
-                    English
-                  </button>
-                  <button type="button" className={`btn ${lang === 'hi' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setLang('hi')} style={{ fontSize: '0.88rem', padding: '5px 12px', borderRadius: '10px' }}>
-                    हिन्दी
-                  </button>
-                  <button type="button" className={`btn ${lang === 'bn' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setLang('bn')} style={{ fontSize: '0.88rem', padding: '5px 12px', borderRadius: '10px' }}>
-                    বাংলা
-                  </button>
-                  <button type="button" className={`btn ${lang === 'hl' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setLang('hl')} style={{ fontSize: '0.88rem', padding: '5px 12px', borderRadius: '10px' }}>
-                    Hinglish
-                  </button>
-                </div>
-              </div>
 
-              <div style={{ background: 'var(--bg-subtle)', border: '1.5px solid var(--border)', borderLeft: '5px solid var(--primary)', borderRadius: '16px', padding: '1.25rem 1.75rem', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem', flexWrap: 'wrap', gap: '1rem' }}>
-                <div>
-                  <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', textTransform: 'uppercase', letterSpacing: '1px', fontWeight: 800 }}>Target Neuro-State</span>
-                  <div style={{ fontSize: '1.45rem', fontWeight: 800, marginTop: '4px' }}>{classification.state}</div>
+                <div className="hw-lang-segmented">
+                  {[
+                    { code: 'en', label: 'English' },
+                    { code: 'hi', label: 'हिन्दी' },
+                    { code: 'bn', label: 'বাংলা' },
+                    { code: 'hl', label: 'Hinglish' },
+                  ].map((item) => (
+                    <button
+                      key={item.code}
+                      type="button"
+                      className={`hw-lang-btn ${lang === item.code ? 'active' : ''}`}
+                      onClick={() => setLang(item.code)}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
                 </div>
-                <span style={{ background: 'rgba(76,114,255,0.15)', border: '1px solid var(--primary)', color: 'var(--primary)', padding: '6px 16px', borderRadius: '20px', fontSize: '0.9rem', fontWeight: 800 }}>
-                  {classification.method} · {Math.round(classification.confidence * 100)}% Conf · {classification.dynamicAccuracy || 69.8}% Recalibrated Acc
-                </span>
               </div>
 
               {(() => {
-                const pAct = lang === 'hi' ? verse.physicalActivity_hi || verse.physicalActivity : lang === 'bn' ? verse.physicalActivity_bn || verse.physicalActivity : lang === 'hl' ? verse.physicalActivity_hl || verse.physicalActivity : verse.physicalActivity;
+                const pAct =
+                  lang === 'hi'
+                    ? verse.physicalActivity_hi || verse.physicalActivity
+                    : lang === 'bn'
+                      ? verse.physicalActivity_bn || verse.physicalActivity
+                      : lang === 'hl'
+                        ? verse.physicalActivity_hl || verse.physicalActivity
+                        : verse.physicalActivity;
                 if (!pAct) return null;
                 return (
-                  <div className="card" style={{ marginBottom: '2rem', background: 'linear-gradient(135deg, rgba(16,185,129,0.08), rgba(76,114,255,0.05))', borderLeft: '6px solid var(--sage)', borderTop: '1px solid var(--border)', borderRight: '1px solid var(--border)', borderBottom: '1px solid var(--border)', padding: '1.85rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.75rem' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-                        <FiActivity size={20} color="#10B981" />
-                        <span style={{ fontSize: '0.98rem', fontWeight: 800, color: 'var(--sage)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                          PRESCRIBED PHYSICAL ACTIVITY & SOMATIC MOVEMENT
-                        </span>
-                      </div>
-                      <span style={{ background: 'var(--sage-bg)', border: '1.5px solid var(--sage)', color: 'var(--sage)', padding: '4px 14px', borderRadius: '16px', fontSize: '0.88rem', fontWeight: 800, display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                        <FiClock size={14} /> {pAct.duration}
+                  <div className="hw-movement-card">
+                    <div className="hw-movement-top">
+                      <span className="hw-section-title" style={{ color: '#059669' }}>
+                        <FiActivity size={14} /> Prescribed Somatic Movement
+                      </span>
+                      <span className="hw-duration-pill">
+                        <FiClock size={12} /> {pAct.duration}
                       </span>
                     </div>
-                    <h3 style={{ margin: '0 0 8px', color: 'var(--text-primary)', fontSize: '1.35rem', fontWeight: 800 }}>
+                    <h3 style={{ margin: 0, fontSize: '1.2rem', fontWeight: 800, color: 'var(--text-primary)' }}>
                       {pAct.name}
                     </h3>
-                    <p style={{ margin: '0 0 14px', fontSize: '1.02rem', color: 'var(--text-primary)', lineHeight: '1.7' }}>
-                      <strong>Step-by-Step Instructions:</strong> {pAct.instructions}
+                    <p style={{ margin: 0, fontSize: '0.94rem', lineHeight: 1.65, color: 'var(--text-primary)' }}>
+                      <strong>Instructions:</strong> {pAct.instructions}
                     </p>
-                    <div style={{ background: '#fff', border: '1px solid rgba(16,185,129,0.3)', borderRadius: '12px', padding: '10px 16px', fontSize: '0.96rem', color: 'var(--text-secondary)' }}>
-                      <strong>Biological & Vagal Benefit:</strong> {pAct.benefit}
+                    <div className="hw-benefit-note">
+                      <strong>Vagal &amp; Biological Benefit:</strong> {pAct.benefit}
                     </div>
                   </div>
                 );
               })()}
 
-              <div className="grid-2" style={{ gap: '2rem', marginBottom: '3rem' }}>
-                <div>
-                  <div className="section-label" style={{ marginBottom: '0.75rem' }}>PRESCRIPTION SHLOKA & MEANING</div>
-                  <div className="remedy-card" style={{ padding: '1.85rem' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', borderBottom: '1px solid var(--border)', paddingBottom: '12px' }}>
-                      <span style={{ color: 'var(--primary)', fontWeight: 800, fontSize: '1.2rem' }}>
-                        {lang === 'hi' ? verse.concept_hi || verse.concept : lang === 'bn' ? verse.concept_bn || verse.concept : lang === 'hl' ? verse.concept_hl || verse.concept : verse.concept}
-                      </span>
-                      <span style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border)', borderRadius: '12px', padding: '4px 12px', color: 'var(--text-secondary)', fontSize: '0.88rem', fontWeight: 700 }}>
-                        Chapter {verse.chapter}, Verse {verse.verse}
-                      </span>
+              <div className="hw-wisdom-grid">
+                {/* Shloka Card */}
+                <div className="hw-shloka-card">
+                  <div className="hw-shloka-top">
+                    <span style={{ color: 'var(--primary)', fontWeight: 800, fontSize: '1.08rem' }}>
+                      {lang === 'hi'
+                        ? verse.concept_hi || verse.concept
+                        : lang === 'bn'
+                          ? verse.concept_bn || verse.concept
+                          : lang === 'hl'
+                            ? verse.concept_hl || verse.concept
+                            : verse.concept}
+                    </span>
+                    <span className="hw-pill" style={{ fontSize: '0.76rem', padding: '0.3rem 0.75rem' }}>
+                      Ch. {verse.chapter}, V. {verse.verse}
+                    </span>
+                  </div>
+
+                  <div className="hw-shloka-verse">
+                    {(lang === 'bn' && verse.sanskritBengali ? verse.sanskritBengali : verse.sanskrit)
+                      .split('\n')
+                      .map((l, i) => (
+                        <span key={i}>
+                          {l}
+                          <br />
+                        </span>
+                      ))}
+                  </div>
+
+                  {(lang === 'en' || lang === 'hl') && (
+                    <div className="hw-shloka-translit">
+                      {verse.transliteration.split('\n').map((l, i) => (
+                        <span key={i}>
+                          {l}
+                          <br />
+                        </span>
+                      ))}
                     </div>
-                    <div className="sanskrit-block" style={{ fontSize: '1.25rem', lineHeight: '1.8', marginBottom: '1rem' }}>
-                      {(lang === 'bn' && verse.sanskritBengali ? verse.sanskritBengali : verse.sanskrit).split('\n').map((l, i) => <span key={i}>{l}<br /></span>)}
-                    </div>
-                    {(lang === 'en' || lang === 'hl') && (
-                      <div className="transliteration" style={{ fontSize: '0.96rem', lineHeight: '1.6', marginBottom: '1rem' }}>{verse.transliteration.split('\n').map((l, i) => <span key={i}>{l}<br /></span>)}</div>
-                    )}
-                    <div className="translation-block" style={{ fontSize: '0.98rem', lineHeight: '1.7' }}>
-                      <strong>{lang === 'hi' ? 'सीधा अर्थ (भावार्थ):' : lang === 'bn' ? 'বঙ্গানুবাদ ও ভাবার্থ:' : lang === 'hl' ? 'Direct Meaning (Bhavarth):' : 'Direct Meaning:'}</strong><br />
-                      {lang === 'hi' ? verse.translation_hi || verse.translation : lang === 'bn' ? verse.translation_bn || verse.translation : lang === 'hl' ? verse.translation_hl || verse.translation : verse.translation}
-                    </div>
+                  )}
+
+                  <div className="hw-shloka-meaning">
+                    <strong style={{ display: 'block', marginBottom: 4 }}>
+                      {lang === 'hi'
+                        ? 'सीधा अर्थ (भावार्थ):'
+                        : lang === 'bn'
+                          ? 'বঙ্গানুবাদ ও ভাবার্থ:'
+                          : lang === 'hl'
+                            ? 'Direct Meaning (Bhavarth):'
+                            : 'Direct Meaning'}
+                    </strong>
+                    {lang === 'hi'
+                      ? verse.translation_hi || verse.translation
+                      : lang === 'bn'
+                        ? verse.translation_bn || verse.translation
+                        : lang === 'hl'
+                          ? verse.translation_hl || verse.translation
+                          : verse.translation}
                   </div>
                 </div>
-                <div>
-                  <div className="section-label" style={{ marginBottom: '0.75rem' }}>PATHWAY & SOMATIC GROUNDING</div>
-                  <div className="pathway-card" style={{ padding: '1.85rem' }}>
-                    <div className="section-label">REMEDIATION TRAJECTORY</div>
-                    <span className={`state-badge ${getStateClass(classification.state)}`} style={{ fontSize: '0.95rem', padding: '5px 14px' }}>{classification.state}</span>
-                    <div className="pathway-arrow" style={{ fontSize: '1.25rem', margin: '0.4rem 0' }}>↓</div>
-                    <div className="pathway-node" style={{ background: 'var(--sage-bg)', border: '1px solid var(--sage)', fontSize: '1rem', padding: '0.75rem 1rem' }}>
-                      {lang === 'hi' ? verse.concept_hi || verse.concept : lang === 'bn' ? verse.concept_bn || verse.concept : lang === 'hl' ? verse.concept_hl || verse.concept : verse.concept}
-                    </div>
-                    <div className="pathway-arrow" style={{ fontSize: '1.25rem', margin: '0.4rem 0' }}>↓</div>
-                    <div className="pathway-node" style={{ background: 'var(--bg-subtle)', border: '1px solid var(--border)', fontSize: '1rem', padding: '0.75rem 1rem' }}>
-                      <span style={{ color: 'var(--primary)', fontWeight: 800 }}>Ch. {verse.chapter}, V. {verse.verse}</span>
-                    </div>
-                    <hr className="divider" style={{ margin: '1.25rem 0' }} />
-                    <div className="section-label" style={{ textAlign: 'left', marginBottom: '0.75rem' }}>
-                      {lang === 'hi' ? '3-चरणीय दैहिक स्थिरता अभ्यास' : lang === 'bn' ? '৩-পর্যায়ের মানসিক ও দৈহিক প্রশান্তি অনুশীলন' : lang === 'hl' ? '3-STAGE SOMATIC GROUNDING (STHIRATA ABHYAS)' : 'SOMATIC GROUNDING STEPS'}
-                    </div>
-                    {(lang === 'hi' ? verse.groundingSteps_hi || verse.groundingSteps : lang === 'bn' ? verse.groundingSteps_bn || verse.groundingSteps : lang === 'hl' ? verse.groundingSteps_hl || verse.groundingSteps : verse.groundingSteps).map((step, i) => (
-                      <div className="grounding-step" key={i} style={{ fontSize: '0.95rem', lineHeight: '1.5', gap: '0.65rem', marginBottom: '0.6rem' }}>
-                        <span className="step-marker" style={{ fontSize: '0.85rem', fontWeight: 800 }}>Step {i + 1}:</span>
+
+                {/* Grounding Pathway Card */}
+                <div className="hw-pathway-card">
+                  <div className="hw-section-title">Remediation Trajectory</div>
+                  <div className="hw-trajectory-chain">
+                    <span className={`state-badge ${getStateClass(classification.state)}`} style={{ fontSize: '0.78rem', padding: '0.3rem 0.85rem' }}>
+                      {classification.state}
+                    </span>
+                    <FiArrowRight size={14} color="var(--text-muted)" />
+                    <span className="hw-chain-node" style={{ background: 'var(--sage-bg)', borderColor: 'rgba(16,185,129,0.28)', color: '#065F46' }}>
+                      {lang === 'hi'
+                        ? verse.concept_hi || verse.concept
+                        : lang === 'bn'
+                          ? verse.concept_bn || verse.concept
+                          : lang === 'hl'
+                            ? verse.concept_hl || verse.concept
+                            : verse.concept}
+                    </span>
+                    <FiArrowRight size={14} color="var(--text-muted)" />
+                    <span className="hw-chain-node" style={{ color: 'var(--primary)' }}>
+                      Ch. {verse.chapter}.{verse.verse}
+                    </span>
+                  </div>
+
+                  <div className="hw-section-title" style={{ marginTop: '0.25rem' }}>
+                    {lang === 'hi'
+                      ? '3-चरणीय दैहिक स्थिरता अभ्यास'
+                      : lang === 'bn'
+                        ? '৩-পর্যায়ের মানসিক ও দৈহিক প্রশান্তি'
+                        : lang === 'hl'
+                          ? '3-Stage Somatic Grounding'
+                          : 'Somatic Grounding Steps'}
+                  </div>
+
+                  <div className="hw-steps-list">
+                    {(lang === 'hi'
+                      ? verse.groundingSteps_hi || verse.groundingSteps
+                      : lang === 'bn'
+                        ? verse.groundingSteps_bn || verse.groundingSteps
+                        : lang === 'hl'
+                          ? verse.groundingSteps_hl || verse.groundingSteps
+                          : verse.groundingSteps
+                    ).map((step, i) => (
+                      <div className="hw-step-item" key={i}>
+                        <span className="hw-step-num">{i + 1}</span>
                         <span>{step}</span>
                       </div>
                     ))}
                   </div>
                 </div>
               </div>
-            </>
+            </section>
           )}
         </>
       ) : (
-        <div className="card" style={{ padding: '2.5rem 1.5rem', textAlign: 'center', marginTop: '1.5rem', marginBottom: '2.5rem', border: '1.5px dashed var(--border)', background: 'var(--bg-subtle)', borderRadius: '16px' }}>
-          <FaBrain size={38} style={{ color: 'var(--text-muted)', marginBottom: '0.85rem' }} />
-          <h3 style={{ margin: '0 0 0.5rem', fontSize: '1.3rem', color: 'var(--text-primary)', fontWeight: 800 }}>
-            {isLive ? 'Awaiting Live Biosignal Stream' : 'Awaiting Biosignal Assessment'}
+        <section className="hw-empty-state">
+          <div className="hw-empty-orb">
+            <FaBrain size={24} />
+          </div>
+          <h3 style={{ margin: 0, fontSize: '1.15rem', fontWeight: 800, color: 'var(--text-primary)' }}>
+            {isLive ? 'Awaiting Live Biosignal Stream' : 'Ready for Biosignal Assessment'}
           </h3>
-          <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: '0.98rem', maxWidth: '560px', marginInline: 'auto', lineHeight: '1.6' }}>
+          <p style={{ margin: 0, fontSize: '0.92rem', color: 'var(--text-secondary)', maxWidth: '480px', lineHeight: 1.6 }}>
             {isLive
-              ? 'ESP32 telemetry stream connected. Place your finger on the MAX30102 sensor and connect BioAmp EXG electrodes (GPIO 34). Assessment and Gita guidance will display automatically when signals arrive.'
-              : 'All biosignals currently start at 0. Adjust the calibration sliders above and click "Analyze Multi-Modal Biosignals", or stream live numbers directly from your ESP32.'}
+              ? 'Place your finger on the MAX30102 sensor and connect BioAmp EXG electrodes to view automatic state classification and Gita guidance.'
+              : 'Choose a preset or adjust the sliders in the Calibration Studio above, then click Analyze Biosignals to generate your neuro-state report.'}
           </p>
-        </div>
+        </section>
       )}
-    </>
-  );
-}
-
-function SliderInput({ label, min, max, step = 1, value, onChange, disabled = false }) {
-  return (
-    <div className="slider-group">
-      <label style={{ fontSize: '0.95rem', marginBottom: '0.5rem', display: 'flex', justifyContent: 'space-between' }}>
-        <span>{label}</span>
-        <span style={{ color: disabled ? '#10B981' : 'var(--primary)', fontWeight: 800 }}>
-          {typeof value === 'number' && value % 1 !== 0 ? value.toFixed(1) : value}
-          {disabled && <span style={{ fontSize: '0.7rem', marginLeft: '4px', opacity: 0.7 }}>LIVE</span>}
-        </span>
-      </label>
-      <input type="range" min={min} max={max} step={step} value={value} onChange={(e) => onChange(parseFloat(e.target.value))} disabled={disabled} style={disabled ? { opacity: 0.5 } : {}} />
     </div>
   );
 }
 
-function GaugeCard({ label, value, unit }) {
+function SliderInput({ label, min, max, step = 1, value, onChange, disabled = false }) {
+  const pct = Math.min(100, Math.max(0, ((value - min) / (max - min)) * 100));
+  const trackColor = disabled ? '#10B981' : '#4C72FF';
+
   return (
-    <div className="gauge-card" style={{ padding: '1.4rem 1rem' }}>
-      <div className="gauge-value" style={{ fontSize: '2.3rem' }}>{typeof value === 'number' && value % 1 !== 0 ? value.toFixed(1) : value}</div>
-      <div className="gauge-unit" style={{ fontSize: '0.88rem' }}>{unit}</div>
-      <div className="gauge-label" style={{ fontSize: '0.84rem' }}>{label}</div>
+    <div className="hw-slider-item">
+      <div className="hw-slider-meta">
+        <span>{label}</span>
+        <span className={`hw-slider-val ${disabled ? 'live' : ''}`}>
+          {typeof value === 'number' && value % 1 !== 0 ? value.toFixed(1) : value}
+          {disabled && ' · LIVE'}
+        </span>
+      </div>
+      <input
+        type="range"
+        className="hw-range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={(e) => onChange(parseFloat(e.target.value))}
+        disabled={disabled}
+        style={{
+          background: `linear-gradient(to right, ${trackColor} ${pct}%, #E2E8F0 ${pct}%)`,
+        }}
+      />
+    </div>
+  );
+}
+
+function EegMetricTile({ label, hz, value, unit, pct, color }) {
+  return (
+    <div className="hw-eeg-tile">
+      <div className="hw-eeg-head">
+        <span>{label}</span>
+        <span className="hw-eeg-hz">{hz}</span>
+      </div>
+      <div className="hw-eeg-val">
+        <span>{value}</span>
+        <span className="hw-eeg-unit">{unit}</span>
+      </div>
+      <div className="hw-vital-bar-track">
+        <div
+          className="hw-vital-bar-fill"
+          style={{
+            width: `${Math.min(100, Math.max(0, pct || 0))}%`,
+            background: color,
+          }}
+        />
+      </div>
     </div>
   );
 }
